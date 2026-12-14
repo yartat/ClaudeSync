@@ -20,7 +20,7 @@ claude plugin marketplace add yartat/ClaudeSync
 claude plugin install sync@claudesync
 ```
 
-Then, in a new session, run `/sync:setup <private repo url> <machine name>` and `/sync:now`. The first upload can take several minutes.
+Then, in a new session, run `/sync:setup <private repo url> <machine name>`, add any missing projects or old paths with `/sync:link`, and run `/sync:now`. Automatic syncing starts only after that first run, which can take several minutes.
 
 ## Commands
 

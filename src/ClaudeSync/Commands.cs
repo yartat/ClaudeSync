@@ -22,7 +22,7 @@ public static class Commands
                 HookStart(paths, current, output);
                 return 0;
             case ["worker"]:
-                if (Config.Load(paths) is not null)
+                if (Started(paths))
                     Worker(paths, () => SyncEngine.Run(paths, current), Thread.Sleep);
                 return 0;
             case ["sync"]:
@@ -44,6 +44,12 @@ public static class Commands
                 return 2;
         }
     }
+
+    /// <summary>
+    /// Hooks stay idle until the user has synced once by hand: right after setup there may still
+    /// be projects to link, and uploading before that would split sessions.
+    /// </summary>
+    static bool Started(ClaudePaths paths) => Config.Load(paths) is not null && SyncState.Load(paths).LastSync is not null;
 
     static string? Option(List<string> args, string name)
     {
@@ -85,7 +91,7 @@ public static class Commands
             output.WriteLine($"Sessions also mention folders that do not exist here; if one is a project above, add it with /sync:link --alias: {string.Join(", ", foreign)}");
         if (Junctions(paths).Any())
             output.WriteLine("Some project folders are links (junctions). Close other sessions and run the migrate verb; see the README.");
-        output.WriteLine("Nothing has been uploaded yet. Run /sync:now for the first upload; it can take several minutes.");
+        output.WriteLine("Nothing is uploaded, and hooks stay idle, until you run /sync:now. Link any missing projects first.");
         return 0;
     }
 
@@ -108,7 +114,7 @@ public static class Commands
 
     static void HookStart(ClaudePaths paths, string? current, TextWriter output)
     {
-        if (Config.Load(paths) is null) return;
+        if (!Started(paths)) return;
         var report = SyncEngine.Run(paths, current);
         if (report.Error is not null && report.Error != SyncEngine.Busy)
             output.WriteLine($"ClaudeSync: sync failed ({report.Error.ReplaceLineEndings(" ")}).");

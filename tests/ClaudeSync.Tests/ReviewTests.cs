@@ -125,4 +125,17 @@ public sealed class ReviewTests : IDisposable
         Assert.Equal([shortcut], config.Projects["app"].Aliases);
         Assert.Empty(foreign);
     }
+
+    [Theory]
+    [InlineData("hook", "start")]
+    [InlineData("worker", null)]
+    public void HooksWaitForTheFirstManualSync(string verb, string? sub)
+    {
+        TwoMachines.Append(TwoMachines.SessionFile(m.A, TwoMachines.RootA), TwoMachines.Msg(TwoMachines.RootA, "one"));
+        string[] args = sub is null ? [verb] : [verb, sub];
+
+        Assert.Equal(0, Commands.Run(args, m.A, new StringWriter()));
+
+        Assert.False(Directory.Exists(Path.Combine(m.A.SyncDir, "repo", "projects")));
+    }
 }
