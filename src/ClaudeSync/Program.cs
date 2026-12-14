@@ -1,14 +1,14 @@
-// Probe version: records that it was called, so hooks and detached start can be checked by hand.
-var root = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")
-    ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-var log = Path.Combine(root, "claude-sync", "log.txt");
-Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+using ClaudeSync;
 
-void Log(string text) => File.AppendAllText(log, $"{DateTime.Now:O} {text}{Environment.NewLine}");
-
-Log(string.Join(' ', args));
-if (args is ["sleep", ..])
+Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+var paths = ClaudePaths.Detect();
+try
 {
-    Thread.Sleep(TimeSpan.FromSeconds(60));
-    Log("sleep done");
+    return Commands.Run(args, paths, Console.Out);
+}
+catch (Exception e)
+{
+    SyncEngine.Log(paths, e.ToString());
+    Console.WriteLine("ClaudeSync failed: " + e.Message);
+    return 1;
 }

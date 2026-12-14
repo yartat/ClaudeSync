@@ -32,6 +32,8 @@ public static class SyncEngine
 {
     static readonly TimeSpan BusyWindow = TimeSpan.FromMinutes(2);
 
+    public const string Busy = "another sync is running";
+
     public static void Log(ClaudePaths paths, string message)
     {
         Directory.CreateDirectory(paths.SyncDir);
@@ -47,7 +49,7 @@ public static class SyncEngine
         Directory.CreateDirectory(paths.SyncDir);
         FileStream gate;
         try { gate = new FileStream(Path.Combine(paths.SyncDir, "sync.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-        catch (IOException) { return new SyncReport(0, 0, 0, [], "another sync is running"); }
+        catch (IOException) { return new SyncReport(0, 0, 0, [], Busy); }
 
         using (gate)
         {
@@ -121,14 +123,7 @@ public static class SyncEngine
         Dictionary<string, string> hashes, List<Arrived> arrived)
     {
         var repoProjects = Path.Combine(git.Dir, "projects");
-        var discovered = Projects.Discover(paths, config, cwd => GitOutput(cwd, "remote", "get-url", "origin"));
-        var linked = false;
-        foreach (var project in discovered.Where(p => !config.Projects.ContainsKey(p.Key)))
-        {
-            var root = GitOutput(project.Cwd, "rev-parse", "--show-toplevel")?.Replace('/', '\\') ?? project.Cwd;
-            linked |= config.Projects.TryAdd(project.Key, new ProjectLink(root, []));
-        }
-        if (linked) config.Save(paths);
+        var discovered = LinkDiscovered(paths, config);
 
         int pushed = 0, pulled = 0, forked = 0;
         foreach (var (key, link) in config.Projects)
@@ -176,6 +171,20 @@ public static class SyncEngine
                 .Where(k => !config.Projects.ContainsKey(k)).Order().ToList()
             : [];
         return new SyncReport(pushed, pulled, forked, unlinked, null);
+    }
+
+    /// <summary>Adds a link for every project found here that has a git remote and none yet.</summary>
+    public static List<LocalProject> LinkDiscovered(ClaudePaths paths, Config config)
+    {
+        var discovered = Projects.Discover(paths, config, cwd => GitOutput(cwd, "remote", "get-url", "origin"));
+        var linked = false;
+        foreach (var project in discovered.Where(p => !config.Projects.ContainsKey(p.Key)))
+        {
+            var root = GitOutput(project.Cwd, "rev-parse", "--show-toplevel")?.Replace('/', '\\') ?? project.Cwd;
+            linked |= config.Projects.TryAdd(project.Key, new ProjectLink(root, []));
+        }
+        if (linked) config.Save(paths);
+        return discovered;
     }
 
     /// <summary>Session id to transcript; of two copies the longer one.</summary>

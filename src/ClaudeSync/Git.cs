@@ -2,6 +2,7 @@ using System.Diagnostics;
 
 namespace ClaudeSync;
 
+// The long timeout covers the first upload; hooks have their own, shorter one.
 public record Git(string Dir)
 {
     public static (int Code, string Out) CloneTo(string url, string dir)
@@ -28,7 +29,7 @@ public record Git(string Dir)
         process.StandardInput.Close();
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(TimeSpan.FromSeconds(90)))
+        if (!process.WaitForExit(TimeSpan.FromMinutes(30)))
         {
             process.Kill(entireProcessTree: true);
             return (-1, $"git {args[0]} timed out");

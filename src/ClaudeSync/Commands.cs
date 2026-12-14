@@ -1,0 +1,253 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace ClaudeSync;
+
+public static class Commands
+{
+    static readonly TimeSpan PushInterval = TimeSpan.FromMinutes(2);
+
+    public static int Run(string[] args, ClaudePaths paths, TextWriter output)
+    {
+        var rest = args.ToList();
+        var current = Option(rest, "--current");
+        var key = Option(rest, "--key");
+        var alias = Option(rest, "--alias");
+
+        switch (rest)
+        {
+            case ["setup", var url, var machine]:
+                return Setup(paths, url, machine, Visibility, output);
+            case ["hook", "start"]:
+                HookStart(paths, current, output);
+                return 0;
+            case ["worker"]:
+                if (Config.Load(paths) is not null)
+                    Worker(paths, () => SyncEngine.Run(paths, current), Thread.Sleep);
+                return 0;
+            case ["sync"]:
+                return Report(SyncEngine.Run(paths, current), output);
+            case ["status"]:
+                return Status(paths, output);
+            case ["link", var path]:
+                return Link(paths, path, key, alias, output);
+            case ["open"]:
+                return List(paths, output);
+            case ["open", var id]:
+                return Open(paths, id, output);
+            default:
+                output.WriteLine("usage: setup <repoUrl> <machine> | sync | status | link <path> [--key k] [--alias oldRoot] | open [id]");
+                return 2;
+        }
+    }
+
+    static string? Option(List<string> args, string name)
+    {
+        var i = args.IndexOf(name);
+        if (i < 0 || i == args.Count - 1) return null;
+        var value = args[i + 1];
+        args.RemoveRange(i, 2);
+        return value;
+    }
+
+    public static int Setup(ClaudePaths paths, string url, string machine, Func<string, string?> visibility, TextWriter output)
+    {
+        var seen = visibility(url);
+        if (string.Equals(seen, "PUBLIC", StringComparison.OrdinalIgnoreCase))
+        {
+            output.WriteLine("Refused: that repository is public. Transcripts may contain secrets; use a private repository.");
+            return 1;
+        }
+        if (seen is null)
+            output.WriteLine("Warning: could not check that the repository is private. Make sure it is.");
+
+        var repo = Path.Combine(paths.SyncDir, "repo");
+        var (code, error) = Directory.Exists(repo)
+            ? new Git(repo).Run("remote", "set-url", "origin", url)
+            : Git.CloneTo(url, repo);
+        if (code != 0)
+        {
+            output.WriteLine("git failed: " + error);
+            return 1;
+        }
+        var config = new Config(url, Projects.Slug(machine), Config.Load(paths)?.Projects ?? []);
+        SyncEngine.LinkDiscovered(paths, config);
+        config.Save(paths);
+
+        output.WriteLine($"Set up as '{config.Machine}'. Linked projects:");
+        foreach (var (k, link) in config.Projects.OrderBy(p => p.Key))
+            output.WriteLine($"  {k} -> {link.Root}");
+        output.WriteLine("Nothing has been uploaded yet. Run /sync:now for the first upload; it can take several minutes.");
+        return 0;
+    }
+
+    static string? Visibility(string url)
+    {
+        try
+        {
+            var start = new ProcessStartInfo("gh", ["repo", "view", url, "--json", "visibility", "-q", ".visibility"])
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var process = Process.Start(start)!;
+            var text = process.StandardOutput.ReadToEnd().Trim();
+            process.WaitForExit();
+            return process.ExitCode == 0 ? text : null;
+        }
+        catch (System.ComponentModel.Win32Exception) { return null; } // gh is not installed
+    }
+
+    static void HookStart(ClaudePaths paths, string? current, TextWriter output)
+    {
+        if (Config.Load(paths) is null) return;
+        var report = SyncEngine.Run(paths, current);
+        if (report.Error is not null && report.Error != SyncEngine.Busy)
+            output.WriteLine($"ClaudeSync: sync failed ({report.Error.ReplaceLineEndings(" ")}).");
+        if (report.Pulled > 0)
+            output.WriteLine($"ClaudeSync: {report.Pulled} session(s) arrived from another machine; /sync:open lists them.");
+        if (report.Unlinked.Count > 0)
+            output.WriteLine($"ClaudeSync: projects with no local folder: {string.Join(", ", report.Unlinked)} (/sync:link).");
+    }
+
+    /// <summary>
+    /// Runs after a reply, detached. Syncs at most once per interval, and always once more
+    /// after the last reply, so leaving the machine never strands the final turn.
+    /// </summary>
+    public static void Worker(ClaudePaths paths, Func<SyncReport> sync, Action<TimeSpan> sleep)
+    {
+        Directory.CreateDirectory(paths.SyncDir);
+        var pending = Path.Combine(paths.SyncDir, "pending");
+        File.WriteAllText(pending, "");
+        var started = DateTime.MinValue;
+        do
+        {
+            FileStream gate;
+            try { gate = new FileStream(Path.Combine(paths.SyncDir, "worker.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) { return; } // the running worker will see the new pending mark
+            using (gate)
+            {
+                SyncReport report;
+                do
+                {
+                    var wait = (SyncState.Load(paths).LastSync ?? DateTime.MinValue.ToUniversalTime()) + PushInterval - DateTime.UtcNow;
+                    if (wait > TimeSpan.Zero) sleep(wait);
+                    started = DateTime.UtcNow;
+                    report = sync();
+                    if (report.Error == SyncEngine.Busy) sleep(TimeSpan.FromSeconds(10));
+                }
+                while (report.Error == SyncEngine.Busy || File.GetLastWriteTimeUtc(pending) > started);
+            }
+        }
+        // A reply may have finished between the last check and releasing the lock.
+        while (File.GetLastWriteTimeUtc(pending) > started);
+    }
+
+    static int Report(SyncReport report, TextWriter output)
+    {
+        if (report.Error is not null)
+        {
+            output.WriteLine("Sync failed: " + report.Error);
+            return 1;
+        }
+        output.WriteLine($"Sent {report.Pushed}, received {report.Pulled}, diverged {report.Forked}.");
+        if (report.Unlinked.Count > 0)
+            output.WriteLine("No local folder for: " + string.Join(", ", report.Unlinked));
+        return 0;
+    }
+
+    static int Status(ClaudePaths paths, TextWriter output)
+    {
+        if (Config.Load(paths) is not { } config)
+        {
+            output.WriteLine("Not configured. Run /sync:setup <private repo url> <machine name>.");
+            return 1;
+        }
+        var state = SyncState.Load(paths);
+        output.WriteLine($"Machine: {config.Machine}\nRepository: {config.RepoUrl}");
+        output.WriteLine($"Last sync: {state.LastSync?.ToLocalTime().ToString("g") ?? "never"}");
+        if (state.LastError is not null) output.WriteLine("Last error: " + state.LastError);
+        output.WriteLine("Projects:");
+        foreach (var (k, link) in config.Projects.OrderBy(p => p.Key))
+            output.WriteLine($"  {k} -> {link.Root}");
+        var repo = Path.Combine(paths.SyncDir, "repo", "projects");
+        if (Directory.Exists(repo))
+            foreach (var k in Directory.GetDirectories(repo).Select(d => Path.GetFileName(d)!).Where(k => !config.Projects.ContainsKey(k)))
+                output.WriteLine($"  {k} -> not linked");
+        output.WriteLine($"Arrived and not opened yet: {state.Arrived.Count}");
+        return 0;
+    }
+
+    static int Link(ClaudePaths paths, string path, string? key, string? alias, TextWriter output)
+    {
+        if (Config.Load(paths) is not { } config)
+        {
+            output.WriteLine("Not configured. Run /sync:setup first.");
+            return 1;
+        }
+        var root = Path.GetFullPath(path).TrimEnd('\\');
+        if (!Directory.Exists(root))
+        {
+            output.WriteLine("No such folder: " + root);
+            return 1;
+        }
+        if (key is null)
+        {
+            var (code, remote) = new Git(root).Run("remote", "get-url", "origin");
+            if (code != 0)
+            {
+                output.WriteLine("The folder has no git remote; name the project with --key <name>.");
+                return 1;
+            }
+            key = Projects.KeyFromRemote(remote);
+        }
+        else key = Projects.Slug(key);
+
+        var aliases = config.Projects.TryGetValue(key, out var old) ? old.Aliases : [];
+        if (alias is not null && !aliases.Contains(alias, StringComparer.OrdinalIgnoreCase)) aliases.Add(alias);
+        config.Projects[key] = new ProjectLink(root, aliases);
+        config.Save(paths);
+        output.WriteLine($"{key} -> {root}" + (aliases.Count > 0 ? $" (also {string.Join(", ", aliases)})" : ""));
+        return 0;
+    }
+
+    static int List(ClaudePaths paths, TextWriter output)
+    {
+        var arrived = SyncState.Load(paths).Arrived.OrderByDescending(a => a.At).Take(20).ToList();
+        if (arrived.Count == 0) output.WriteLine("No new sessions from other machines.");
+        foreach (var a in arrived)
+            output.WriteLine($"{a.Id}  [{a.Key}]  {a.Title}");
+        return 0;
+    }
+
+    public static ProcessStartInfo? OpenCommand(ClaudePaths paths, string sessionId)
+    {
+        // The id ends up in a file name and a command line: accept nothing but id characters.
+        if (!sessionId.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) return null;
+        if (SyncEngine.Find(paths, sessionId) is not { } file) return null;
+        var cwd = File.ReadLines(file)
+            .Select(line => Records.Get(Encoding.UTF8.GetBytes(line), "cwd"))
+            .FirstOrDefault(c => c is not null);
+        if (cwd is null || !Directory.Exists(cwd)) return null;
+        return new ProcessStartInfo("claude", ["--desktop", "--resume", sessionId])
+        {
+            WorkingDirectory = cwd,
+            UseShellExecute = true, // a new console: claude refuses to run without a terminal
+        };
+    }
+
+    static int Open(ClaudePaths paths, string sessionId, TextWriter output)
+    {
+        if (OpenCommand(paths, sessionId) is not { } start)
+        {
+            output.WriteLine("Session not found here, or its project folder does not exist.");
+            return 1;
+        }
+        Process.Start(start);
+        var state = SyncState.Load(paths);
+        state.Arrived.RemoveAll(a => a.Id == sessionId);
+        state.Save(paths);
+        output.WriteLine("Opening it in the desktop app.");
+        return 0;
+    }
+}
