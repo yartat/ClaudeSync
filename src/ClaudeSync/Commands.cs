@@ -33,10 +33,14 @@ public static class Commands
                 return Link(paths, path, key, alias, output);
             case ["open"]:
                 return List(paths, output);
+            case ["migrate"]:
+                return Migrate(paths, apply: false, output);
+            case ["migrate", "--apply"]:
+                return Migrate(paths, apply: true, output);
             case ["open", var id]:
                 return Open(paths, id, output);
             default:
-                output.WriteLine("usage: setup <repoUrl> <machine> | sync | status | link <path> [--key k] [--alias oldRoot] | open [id]");
+                output.WriteLine("usage: setup <repoUrl> <machine> | sync | status | link <path> [--key k] [--alias oldRoot] | open [id] | migrate [--apply]");
                 return 2;
         }
     }
@@ -77,6 +81,8 @@ public static class Commands
         output.WriteLine($"Set up as '{config.Machine}'. Linked projects:");
         foreach (var (k, link) in config.Projects.OrderBy(p => p.Key))
             output.WriteLine($"  {k} -> {link.Root}");
+        if (Junctions(paths).Any())
+            output.WriteLine("Some project folders are links (junctions). Close other sessions and run the migrate verb; see the README.");
         output.WriteLine("Nothing has been uploaded yet. Run /sync:now for the first upload; it can take several minutes.");
         return 0;
     }
@@ -210,6 +216,57 @@ public static class Commands
         output.WriteLine($"{key} -> {root}" + (aliases.Count > 0 ? $" (also {string.Join(", ", aliases)})" : ""));
         return 0;
     }
+
+    static IEnumerable<DirectoryInfo> Junctions(ClaudePaths paths) => Directory.Exists(paths.Projects)
+        ? new DirectoryInfo(paths.Projects).EnumerateDirectories().Where(d => d.LinkTarget is not null)
+        : [];
+
+    /// <summary>Turns junctions under projects/ back into real folders. Their targets are only read.</summary>
+    static int Migrate(ClaudePaths paths, bool apply, TextWriter output)
+    {
+        var junctions = Junctions(paths).ToList();
+        if (junctions.Count == 0) output.WriteLine("No links under projects.");
+        var failed = 0;
+        foreach (var link in junctions)
+        {
+            var target = link.LinkTarget!;
+            if (!Directory.Exists(target))
+            {
+                output.WriteLine($"left alone, target is missing: {link.Name} -> {target}");
+                continue;
+            }
+            output.WriteLine($"{(apply ? "replacing" : "would replace")}: {link.Name} -> {target}");
+            if (!apply) continue;
+            var temp = link.FullName + ".migrating";
+            try
+            {
+                if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); // left by an interrupted run
+                foreach (var file in Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories))
+                {
+                    var copy = Path.Combine(temp, Path.GetRelativePath(target, file));
+                    Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                    File.Copy(file, copy);
+                }
+                Directory.CreateDirectory(temp);
+                if (!Sizes(target).SequenceEqual(Sizes(temp)))
+                    throw new IOException("files changed while copying; close running sessions and retry");
+                link.Delete(); // non-recursive: removes the link, never the target
+                Directory.Move(temp, link.FullName);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                failed++;
+                output.WriteLine($"  failed: {e.Message}");
+            }
+        }
+        if (!apply && junctions.Count > 0) output.WriteLine("Run again with --apply to do it.");
+        return failed == 0 ? 0 : 1;
+    }
+
+    static IEnumerable<(string, long)> Sizes(string dir) => Directory
+        .EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+        .Select(f => (Path.GetRelativePath(dir, f), new FileInfo(f).Length))
+        .Order();
 
     static int List(ClaudePaths paths, TextWriter output)
     {
