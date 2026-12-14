@@ -1,0 +1,74 @@
+namespace ClaudeSync.Tests;
+
+/// <summary>Cases found reviewing the whole branch.</summary>
+public sealed class ReviewTests : IDisposable
+{
+    readonly TwoMachines m = new();
+    public void Dispose() => m.Dispose();
+
+    static string Cwd(string cwd) => $$"""{"cwd":"{{cwd.Replace(@"\", @"\\")}}"}""" + "\n";
+
+    [Fact]
+    public void ProjectIsFoundWhenNewestSessionCarriesAnotherMachinesPath()
+    {
+        using var tmp = new Temp();
+        var old = tmp.Write(@"projects\X\1.jsonl", Cwd(@"D:\here\app"));
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-1));
+        tmp.Write(@"projects\X\2.jsonl", Cwd(@"C:\foreign\app"));
+
+        var found = Projects.Discover(new ClaudePaths(tmp.Dir), new Config("u", "A", []),
+            cwd => cwd == @"D:\here\app" ? "git@h:o/app.git" : null);
+
+        Assert.Equal(new LocalProject("h__o__app", "X", @"D:\here\app"), Assert.Single(found));
+    }
+
+    [Fact]
+    public void ForeignFolderWithTheSameNameBecomesAnAlias()
+    {
+        using var tmp = new Temp();
+        var work = tmp.At("app");
+        Directory.CreateDirectory(work);
+        tmp.Write(@"claude\projects\X\1.jsonl", Cwd(@"C:\old\app"));
+        tmp.Write(@"claude\projects\X\3.jsonl", Cwd(@"C:\old\other"));
+        tmp.Write(@"claude\projects\X\2.jsonl", Cwd(work));
+        var config = new Config("u", "A", new() { ["app"] = new ProjectLink(work, []) });
+
+        var (_, foreign) = SyncEngine.LinkDiscovered(new ClaudePaths(tmp.At("claude")), config);
+
+        Assert.Equal([@"C:\old\app"], config.Projects["app"].Aliases);
+        Assert.Equal([@"C:\old\other"], foreign);
+    }
+
+    [Fact]
+    public void GitPathsWithCyrillicSurvive()
+    {
+        using var tmp = new Temp();
+        var repo = tmp.At("Мій проект");
+        Directory.CreateDirectory(repo);
+        var git = new Git(repo);
+        git.Run("init", "-q");
+
+        var (code, top) = git.Run("rev-parse", "--show-toplevel");
+
+        Assert.Equal(0, code);
+        Assert.EndsWith("Мій проект", top);
+    }
+
+    [Fact]
+    public void UnchangedSessionIsNotReadAgain()
+    {
+        var file = TwoMachines.SessionFile(m.A, TwoMachines.RootA);
+        TwoMachines.Append(file, TwoMachines.Msg(TwoMachines.RootA, "one"));
+        Assert.Null(SyncEngine.Run(m.A, null).Error);
+        var stamp = File.GetLastWriteTimeUtc(file);
+
+        // Same length and time: only a pass that reads the content would notice.
+        File.WriteAllText(file, TwoMachines.Msg(TwoMachines.RootA, "two"));
+        File.SetLastWriteTimeUtc(file, stamp);
+        Assert.Equal(0, SyncEngine.Run(m.A, null).Forked);
+
+        File.WriteAllText(file, TwoMachines.Msg(TwoMachines.RootA, "one") + TwoMachines.Msg(TwoMachines.RootA, "three"));
+        TwoMachines.Age(file);
+        Assert.Equal(1, SyncEngine.Run(m.A, null).Pushed);
+    }
+}

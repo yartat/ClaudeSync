@@ -60,29 +60,39 @@ public static partial class Projects
         foreach (var dir in new DirectoryInfo(paths.Projects).EnumerateDirectories())
         {
             if (Ignored().IsMatch(dir.Name)) continue;
-            var cwd = CwdOf(dir);
-            if (cwd is null) continue;
-            var key = config.Projects
-                .SelectMany(p => p.Value.Roots.Select(root => (p.Key, Root: root)))
-                .Where(x => Paths.ToCanonical(cwd, [x.Root]) is not null)
-                .OrderByDescending(x => x.Root.Length)
-                .Select(x => x.Key)
-                .FirstOrDefault();
-            if (key is null && remoteOf(cwd) is { Length: > 0 } remote) key = KeyFromRemote(remote);
-            if (key is not null) found.Add(new LocalProject(key, dir.Name, cwd));
+            // A folder can hold sessions copied from another machine: try every path it mentions.
+            foreach (var cwd in CwdsOf(dir.FullName))
+            {
+                var key = config.Projects
+                    .SelectMany(p => p.Value.Roots.Select(root => (p.Key, Root: root)))
+                    .Where(x => Paths.ToCanonical(cwd, [x.Root]) is not null)
+                    .OrderByDescending(x => x.Root.Length)
+                    .Select(x => x.Key)
+                    .FirstOrDefault();
+                if (key is null && remoteOf(cwd) is { Length: > 0 } remote) key = KeyFromRemote(remote);
+                if (key is null) continue;
+                found.Add(new LocalProject(key, dir.Name, cwd));
+                break;
+            }
         }
         return found;
     }
 
-    static string? CwdOf(DirectoryInfo dir)
+    /// <summary>The working directory each session in the folder started in, newest session first.</summary>
+    public static IEnumerable<string> CwdsOf(string dir)
     {
-        foreach (var file in dir.EnumerateFiles("*.jsonl").OrderByDescending(f => f.LastWriteTimeUtc))
-        {
-            using var reader = new StreamReader(new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
-            while (reader.ReadLine() is { } line)
-                if (line.Contains("\"cwd\"") && Records.Get(Encoding.UTF8.GetBytes(line), "cwd") is { } cwd)
-                    return cwd;
-        }
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in new DirectoryInfo(dir).EnumerateFiles("*.jsonl").OrderByDescending(f => f.LastWriteTimeUtc))
+            if (FirstCwd(file.FullName) is { } cwd && seen.Add(cwd))
+                yield return cwd;
+    }
+
+    static string? FirstCwd(string file)
+    {
+        using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        while (reader.ReadLine() is { } line)
+            if (line.Contains("\"cwd\"") && Records.Get(Encoding.UTF8.GetBytes(line), "cwd") is { } cwd)
+                return cwd;
         return null;
     }
 }

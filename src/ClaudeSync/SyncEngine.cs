@@ -11,6 +11,9 @@ public record Arrived(string Id, string Key, string Title, DateTime At);
 
 public record SyncState(Dictionary<string, string> MemoryHashes, DateTime? LastSync, string? LastError, List<Arrived> Arrived)
 {
+    /// <summary>Session id to what both sides looked like when last in step; spares rereading it.</summary>
+    public Dictionary<string, string> Stamps { get; init; } = [];
+
     static string PathOf(ClaudePaths paths) => Path.Combine(paths.SyncDir, "state.json");
 
     public static SyncState Load(ClaudePaths paths) =>
@@ -89,7 +92,8 @@ public static class SyncEngine
             // Fresh copy each attempt: hashes count as synced only once the push succeeds.
             var state = SyncState.Load(paths);
             var hashes = new Dictionary<string, string>(state.MemoryHashes);
-            var report = Apply(paths, config, git, current, hashes, arrived);
+            var stamps = new Dictionary<string, string>(state.Stamps);
+            var report = Apply(paths, config, git, current, hashes, stamps, arrived);
 
             git.Run("add", "-A");
             if (git.Run("status", "--porcelain").Out.Length > 0)
@@ -110,6 +114,7 @@ public static class SyncEngine
             (state with
             {
                 MemoryHashes = hashes,
+                Stamps = stamps,
                 LastSync = DateTime.UtcNow,
                 LastError = null,
                 Arrived = [.. state.Arrived.Where(a => !ids.Contains(a.Id)), .. arrived.DistinctBy(a => a.Id)],
@@ -120,10 +125,10 @@ public static class SyncEngine
     }
 
     static SyncReport Apply(ClaudePaths paths, Config config, Git git, string? current,
-        Dictionary<string, string> hashes, List<Arrived> arrived)
+        Dictionary<string, string> hashes, Dictionary<string, string> stamps, List<Arrived> arrived)
     {
         var repoProjects = Path.Combine(git.Dir, "projects");
-        var discovered = LinkDiscovered(paths, config);
+        var discovered = LinkDiscovered(paths, config).Found;
 
         int pushed = 0, pulled = 0, forked = 0;
         foreach (var (key, link) in config.Projects)
@@ -147,7 +152,11 @@ public static class SyncEngine
                 local.TryGetValue(next, out var file);
                 var busy = file is not null
                     && (next == current || DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < BusyWindow);
-                var result = Sessions.Sync(file, Path.Combine(repoSessions, next), link, paths.Projects, config.Machine, busy);
+                var repoDir = Path.Combine(repoSessions, next);
+                var before = Stamp(file, repoDir, link);
+                var unchanged = stamps.GetValueOrDefault(next) == before;
+                var result = unchanged ? SessionResult.Same
+                    : Sessions.Sync(file, repoDir, link, paths.Projects, config.Machine, busy);
                 if (result == SessionResult.Pushed) pushed++;
                 if (result == SessionResult.Pulled) pulled++;
                 if (result == SessionResult.Forked) forked++;
@@ -158,7 +167,12 @@ public static class SyncEngine
                 if (!dirs.Contains(dir, StringComparer.OrdinalIgnoreCase)) dirs.Add(dir);
                 if (result is SessionResult.Pulled or SessionResult.Forked)
                     arrived.Add(new Arrived(next, key, TitleOf(file), DateTime.UtcNow));
-                Extras.SyncFiles(Path.Combine(dir, next), Path.Combine(repoSessions, next, "files"), m => Log(paths, m));
+                Extras.SyncFiles(Path.Combine(dir, next), Path.Combine(repoDir, "files"), m => Log(paths, m));
+                // The local part is taken from before the read, so lines written meanwhile are not missed.
+                if (result is SessionResult.Same or SessionResult.Pushed)
+                    stamps[next] = Stamp(file, repoDir, link, before);
+                else if (result is SessionResult.Pulled)
+                    stamps[next] = Stamp(file, repoDir, link);
             }
 
             Extras.SyncMemory(Path.Combine(rootDir, "memory"), Path.Combine(repoProjects, key, "memory"),
@@ -173,8 +187,12 @@ public static class SyncEngine
         return new SyncReport(pushed, pulled, forked, unlinked, null);
     }
 
-    /// <summary>Adds a link for every project found here that has a git remote and none yet.</summary>
-    public static List<LocalProject> LinkDiscovered(ClaudePaths paths, Config config)
+    /// <summary>
+    /// Adds a link for every project found here that has a git remote and none yet. A missing
+    /// folder with the project's own name is taken as its path on another machine.
+    /// Foreign: the other paths seen in linked folders, for the user to add by hand.
+    /// </summary>
+    public static (List<LocalProject> Found, List<string> Foreign) LinkDiscovered(ClaudePaths paths, Config config)
     {
         var discovered = Projects.Discover(paths, config, cwd => GitOutput(cwd, "remote", "get-url", "origin"));
         var linked = false;
@@ -183,8 +201,34 @@ public static class SyncEngine
             var root = GitOutput(project.Cwd, "rev-parse", "--show-toplevel")?.Replace('/', '\\') ?? project.Cwd;
             linked |= config.Projects.TryAdd(project.Key, new ProjectLink(root, []));
         }
+        var foreign = new List<string>();
+        foreach (var project in discovered)
+        {
+            var link = config.Projects[project.Key];
+            foreach (var cwd in Projects.CwdsOf(Path.Combine(paths.Projects, project.Dir)).ToList())
+            {
+                if (Directory.Exists(cwd) || Paths.ToCanonical(cwd, link.Roots) is not null) continue;
+                if (Path.GetFileName(cwd.TrimEnd('\\')).Equals(Path.GetFileName(link.Root.TrimEnd('\\')), StringComparison.OrdinalIgnoreCase))
+                {
+                    link.Aliases.Add(cwd);
+                    linked = true;
+                }
+                else if (!foreign.Contains(cwd, StringComparer.OrdinalIgnoreCase))
+                    foreign.Add(cwd);
+            }
+        }
         if (linked) config.Save(paths);
-        return discovered;
+        return (discovered, foreign);
+    }
+
+    /// <summary>"local|repo|roots". With <paramref name="localFrom"/> the local half is kept from that stamp.</summary>
+    static string Stamp(string? file, string repoDir, ProjectLink link, string? localFrom = null)
+    {
+        var info = file is null ? null : new FileInfo(file);
+        var local = localFrom?.Split('|')[0]
+            ?? (info is null ? "none" : $"{info.Length}:{info.LastWriteTimeUtc.Ticks}");
+        var parts = Directory.Exists(repoDir) ? new DirectoryInfo(repoDir).GetFiles("*.jsonl.gz") : [];
+        return $"{local}|{parts.Length}:{parts.Sum(p => p.Length)}|{string.Join(';', link.Roots)}";
     }
 
     /// <summary>Session id to transcript; of two copies the longer one.</summary>

@@ -75,12 +75,14 @@ public static class Commands
             return 1;
         }
         var config = new Config(url, Projects.Slug(machine), Config.Load(paths)?.Projects ?? []);
-        SyncEngine.LinkDiscovered(paths, config);
+        var (_, foreign) = SyncEngine.LinkDiscovered(paths, config);
         config.Save(paths);
 
         output.WriteLine($"Set up as '{config.Machine}'. Linked projects:");
         foreach (var (k, link) in config.Projects.OrderBy(p => p.Key))
-            output.WriteLine($"  {k} -> {link.Root}");
+            output.WriteLine($"  {k} -> {link.Root}" + (link.Aliases.Count > 0 ? $" (also {string.Join(", ", link.Aliases)})" : ""));
+        if (foreign.Count > 0)
+            output.WriteLine($"Sessions also mention folders that do not exist here; if one is a project above, add it with /sync:link --alias: {string.Join(", ", foreign)}");
         if (Junctions(paths).Any())
             output.WriteLine("Some project folders are links (junctions). Close other sessions and run the migrate verb; see the README.");
         output.WriteLine("Nothing has been uploaded yet. Run /sync:now for the first upload; it can take several minutes.");

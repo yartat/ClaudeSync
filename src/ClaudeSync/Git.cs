@@ -21,6 +21,8 @@ public record Git(string Dir)
             RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8, // git writes UTF-8 paths
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
         start.Environment["GIT_TERMINAL_PROMPT"] = "0"; // never sit waiting for a password
         foreach (var arg in args) start.ArgumentList.Add(arg);
