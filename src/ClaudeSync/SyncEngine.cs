@@ -135,6 +135,11 @@ public static class SyncEngine
         {
             var repoSessions = Path.Combine(repoProjects, key, "sessions");
             var rootDir = Path.Combine(paths.Projects, Paths.ProjectDirName(link.Root));
+            if (Projects.IsBroken(rootDir))
+            {
+                Log(paths, $"skipped {key}: {rootDir} is a link to a missing folder");
+                continue;
+            }
             var dirs = discovered.Where(p => p.Key == key).Select(p => Path.Combine(paths.Projects, p.Dir))
                 .Append(rootDir).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 

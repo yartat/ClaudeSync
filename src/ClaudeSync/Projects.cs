@@ -59,7 +59,7 @@ public static partial class Projects
         if (!Directory.Exists(paths.Projects)) return found;
         foreach (var dir in new DirectoryInfo(paths.Projects).EnumerateDirectories())
         {
-            if (Ignored().IsMatch(dir.Name)) continue;
+            if (Ignored().IsMatch(dir.Name) || IsBroken(dir.FullName)) continue;
             // A folder can hold sessions copied from another machine: try every path it mentions.
             foreach (var cwd in CwdsOf(dir.FullName))
             {
@@ -77,6 +77,10 @@ public static partial class Projects
         }
         return found;
     }
+
+    /// <summary>A junction whose target is gone: it looks like a folder and fails on every use.</summary>
+    public static bool IsBroken(string dir) =>
+        new DirectoryInfo(dir).LinkTarget is { } target && !Directory.Exists(target);
 
     /// <summary>The working directory each session in the folder started in, newest session first.</summary>
     public static IEnumerable<string> CwdsOf(string dir)

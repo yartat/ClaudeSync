@@ -71,4 +71,38 @@ public sealed class ReviewTests : IDisposable
         TwoMachines.Age(file);
         Assert.Equal(1, SyncEngine.Run(m.A, null).Pushed);
     }
+
+    static void Dangle(string link, string target)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        Directory.CreateDirectory(target);
+        using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, target]) { RedirectStandardOutput = true })!;
+        mklink.WaitForExit();
+        Directory.Delete(target);
+    }
+
+    [Fact]
+    public void BrokenJunctionDoesNotStopTheSync()
+    {
+        Dangle(Path.Combine(m.A.Projects, "C--broken"), m.Tmp.At("gone"));
+        TwoMachines.Append(TwoMachines.SessionFile(m.A, TwoMachines.RootA), TwoMachines.Msg(TwoMachines.RootA, "one"));
+
+        var report = SyncEngine.Run(m.A, null);
+
+        Assert.Null(report.Error);
+        Assert.Equal(1, report.Pushed);
+    }
+
+    [Fact]
+    public void ProjectWhoseFolderIsABrokenJunctionIsSkipped()
+    {
+        TwoMachines.Append(TwoMachines.SessionFile(m.A, TwoMachines.RootA), TwoMachines.Msg(TwoMachines.RootA, "one"));
+        Assert.Null(SyncEngine.Run(m.A, null).Error);
+        Dangle(Path.Combine(m.B.Projects, Paths.ProjectDirName(TwoMachines.RootB)), m.Tmp.At("gone"));
+
+        var report = SyncEngine.Run(m.B, null);
+
+        Assert.Null(report.Error);
+        Assert.Equal(0, report.Pulled);
+    }
 }
