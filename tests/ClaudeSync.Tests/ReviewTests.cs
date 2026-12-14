@@ -105,4 +105,24 @@ public sealed class ReviewTests : IDisposable
         Assert.Null(report.Error);
         Assert.Equal(0, report.Pulled);
     }
+
+    [Fact]
+    public void LinkToTheProjectFolderBecomesAnAlias()
+    {
+        using var tmp = new Temp();
+        var root = tmp.At("real", "app");
+        var shortcut = tmp.At("short", "other-name");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(shortcut)!);
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd", ["/c", "mklink", "/J", shortcut, root]) { RedirectStandardOutput = true })!)
+            mklink.WaitForExit();
+        tmp.Write(@"claude\projects\X\1.jsonl", Cwd(shortcut));
+        tmp.Write(@"claude\projects\X\2.jsonl", Cwd(root));
+        var config = new Config("u", "A", new() { ["app"] = new ProjectLink(root, []) });
+
+        var (_, foreign) = SyncEngine.LinkDiscovered(new ClaudePaths(tmp.At("claude")), config);
+
+        Assert.Equal([shortcut], config.Projects["app"].Aliases);
+        Assert.Empty(foreign);
+    }
 }

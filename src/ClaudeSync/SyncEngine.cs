@@ -193,8 +193,8 @@ public static class SyncEngine
     }
 
     /// <summary>
-    /// Adds a link for every project found here that has a git remote and none yet. A missing
-    /// folder with the project's own name is taken as its path on another machine.
+    /// Adds a link for every project found here that has a git remote and none yet. A link to the
+    /// project folder, or a missing folder with its name, becomes an alias.
     /// Foreign: the other paths seen in linked folders, for the user to add by hand.
     /// </summary>
     public static (List<LocalProject> Found, List<string> Foreign) LinkDiscovered(ClaudePaths paths, Config config)
@@ -212,19 +212,28 @@ public static class SyncEngine
             var link = config.Projects[project.Key];
             foreach (var cwd in Projects.CwdsOf(Path.Combine(paths.Projects, project.Dir)).ToList())
             {
-                if (Directory.Exists(cwd) || Paths.ToCanonical(cwd, link.Roots) is not null) continue;
-                if (Path.GetFileName(cwd.TrimEnd('\\')).Equals(Path.GetFileName(link.Root.TrimEnd('\\')), StringComparison.OrdinalIgnoreCase))
+                if (Paths.ToCanonical(cwd, link.Roots) is not null) continue;
+                var exists = Directory.Exists(cwd);
+                // The same folder under another name here, or the same project's path elsewhere.
+                var same = exists
+                    ? LinksTo(cwd, link.Root)
+                    : Path.GetFileName(cwd.TrimEnd('\\')).Equals(Path.GetFileName(link.Root.TrimEnd('\\')), StringComparison.OrdinalIgnoreCase);
+                if (same)
                 {
                     link.Aliases.Add(cwd);
                     linked = true;
                 }
-                else if (!foreign.Contains(cwd, StringComparer.OrdinalIgnoreCase))
+                else if (!exists && !foreign.Contains(cwd, StringComparer.OrdinalIgnoreCase))
                     foreign.Add(cwd);
             }
         }
         if (linked) config.Save(paths);
         return (discovered, foreign);
     }
+
+    static bool LinksTo(string dir, string target) =>
+        new DirectoryInfo(dir).ResolveLinkTarget(returnFinalTarget: true)?.FullName.TrimEnd('\\')
+            .Equals(target.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>"local|repo|roots". With <paramref name="localFrom"/> the local half is kept from that stamp.</summary>
     static string Stamp(string? file, string repoDir, ProjectLink link, string? localFrom = null)

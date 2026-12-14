@@ -1,6 +1,6 @@
 {
   "name": "sync",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": { "name": "yartat" },
   "description": "Sync Claude Code sessions between machines through a private git repo"
 }
