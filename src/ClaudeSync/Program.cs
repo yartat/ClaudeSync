@@ -1,4 +1,4 @@
-﻿// Probe version: records that it was called, so hooks and detached start can be checked by hand.
+// Probe version: records that it was called, so hooks and detached start can be checked by hand.
 var root = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
 var log = Path.Combine(root, "claude-sync", "log.txt");
