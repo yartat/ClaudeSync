@@ -1,0 +1,11 @@
+{
+  "name": "claudesync",
+  "owner": { "name": "yartat" },
+  "plugins": [
+    {
+      "name": "sync",
+      "source": "./",
+      "description": "Sync Claude Code sessions between machines through a private git repo"
+    }
+  ]
+}
