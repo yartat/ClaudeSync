@@ -122,6 +122,8 @@ public static class Commands
             output.WriteLine($"ClaudeSync: {report.Pulled} session(s) arrived from another machine; /sync:open lists them.");
         if (report.Unlinked.Count > 0)
             output.WriteLine($"ClaudeSync: projects with no local folder: {string.Join(", ", report.Unlinked)} (/sync:link).");
+        if (report.Shared.Count > 0)
+            output.WriteLine($"ClaudeSync: not synced, session folders are links (run migrate): {string.Join(", ", report.Shared)}.");
     }
 
     /// <summary>
@@ -167,6 +169,8 @@ public static class Commands
         output.WriteLine($"Sent {report.Pushed}, received {report.Pulled}, diverged {report.Forked}.");
         if (report.Unlinked.Count > 0)
             output.WriteLine("No local folder for: " + string.Join(", ", report.Unlinked));
+        if (report.Shared.Count > 0)
+            output.WriteLine($"Not synced, their session folders are links (run migrate): {string.Join(", ", report.Shared)}");
         return 0;
     }
 

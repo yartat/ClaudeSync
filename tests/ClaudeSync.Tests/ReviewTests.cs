@@ -138,4 +138,24 @@ public sealed class ReviewTests : IDisposable
 
         Assert.False(Directory.Exists(Path.Combine(m.A.SyncDir, "repo", "projects")));
     }
+
+    [Fact]
+    public void ProjectStoredThroughALinkIsNotSynced()
+    {
+        var shared = m.Tmp.At("cloud", "project");
+        var link = Path.Combine(m.A.Projects, Paths.ProjectDirName(TwoMachines.RootA));
+        Directory.CreateDirectory(shared);
+        Directory.CreateDirectory(m.A.Projects);
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, shared]) { RedirectStandardOutput = true })!)
+            mklink.WaitForExit();
+        TwoMachines.Append(TwoMachines.SessionFile(m.B, TwoMachines.RootB), TwoMachines.Msg(TwoMachines.RootB, "one"));
+        Assert.Null(SyncEngine.Run(m.B, null).Error);
+
+        var report = SyncEngine.Run(m.A, null);
+
+        Assert.Null(report.Error);
+        Assert.Equal(0, report.Pulled);
+        Assert.Single(report.Shared);
+        Assert.Empty(Directory.GetFiles(shared));
+    }
 }

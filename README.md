@@ -22,6 +22,8 @@ claude plugin install sync@claudesync
 
 Then, in a new session, run `/sync:setup <private repo url> <machine name>`, add any missing projects or old paths with `/sync:link`, and run `/sync:now`. Automatic syncing starts only after that first run, which can take several minutes.
 
+Projects whose session folder is a link (junction or symlink, for example into OneDrive) are not synced: two tools writing the same transcripts fork them over and over. Run `migrate` to turn the links into real folders.
+
 ## Commands
 
 | Command | What it does |

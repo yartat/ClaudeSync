@@ -4,7 +4,11 @@ using System.Text.Json.Nodes;
 
 namespace ClaudeSync;
 
-public record SyncReport(int Pushed, int Pulled, int Forked, List<string> Unlinked, string? Error);
+public record SyncReport(int Pushed, int Pulled, int Forked, List<string> Unlinked, string? Error)
+{
+    /// <summary>Projects left out because a session folder is a link, so something else writes there too.</summary>
+    public List<string> Shared { get; init; } = [];
+}
 
 /// <summary>A session that came from another machine and has not been opened yet.</summary>
 public record Arrived(string Id, string Key, string Title, DateTime At);
@@ -131,17 +135,20 @@ public static class SyncEngine
         var discovered = LinkDiscovered(paths, config).Found;
 
         int pushed = 0, pulled = 0, forked = 0;
+        var shared = new List<string>();
         foreach (var (key, link) in config.Projects)
         {
             var repoSessions = Path.Combine(repoProjects, key, "sessions");
             var rootDir = Path.Combine(paths.Projects, Paths.ProjectDirName(link.Root));
-            if (Projects.IsBroken(rootDir))
-            {
-                Log(paths, $"skipped {key}: {rootDir} is a link to a missing folder");
-                continue;
-            }
             var dirs = discovered.Where(p => p.Key == key).Select(p => Path.Combine(paths.Projects, p.Dir))
                 .Append(rootDir).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // A linked folder (OneDrive and the like) changes under us, and every change forks a session.
+            if (dirs.FirstOrDefault(d => new DirectoryInfo(d).LinkTarget is not null) is { } linkDir)
+            {
+                Log(paths, $"skipped {key}: {linkDir} is a link");
+                shared.Add(key);
+                continue;
+            }
 
             var done = new HashSet<string>();
             while (true)
@@ -189,7 +196,7 @@ public static class SyncEngine
             ? Directory.GetDirectories(repoProjects).Select(d => Path.GetFileName(d)!)
                 .Where(k => !config.Projects.ContainsKey(k)).Order().ToList()
             : [];
-        return new SyncReport(pushed, pulled, forked, unlinked, null);
+        return new SyncReport(pushed, pulled, forked, unlinked, null) { Shared = shared };
     }
 
     /// <summary>
