@@ -158,4 +158,20 @@ public sealed class ReviewTests : IDisposable
         Assert.Single(report.Shared);
         Assert.Empty(Directory.GetFiles(shared));
     }
+
+    [Fact]
+    public void PathStoredRawByAnotherMachineDoesNotFork()
+    {
+        // A does not know B's path, so it reaches the repo untranslated.
+        TwoMachines.Append(TwoMachines.SessionFile(m.A, TwoMachines.RootA), TwoMachines.Msg(TwoMachines.RootB, "one"));
+        Assert.Null(SyncEngine.Run(m.A, null).Error);
+        var local = TwoMachines.SessionFile(m.B, TwoMachines.RootB);
+        TwoMachines.Append(local, TwoMachines.Msg(TwoMachines.RootB, "one"));
+        File.SetLastWriteTimeUtc(local, DateTime.UtcNow.AddHours(-1));
+
+        var report = SyncEngine.Run(m.B, null);
+
+        Assert.Null(report.Error);
+        Assert.Equal(0, report.Forked);
+    }
 }

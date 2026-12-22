@@ -21,7 +21,10 @@ public static class Sessions
         var parts = Directory.Exists(repoSessionDir)
             ? Directory.GetFiles(repoSessionDir, "*.jsonl.gz").Order(StringComparer.Ordinal).ToArray()
             : [];
-        var repo = parts.SelectMany(ReadPart).ToList();
+        // Both sides in the same form: a machine that did not know a path stored it raw, and
+        // comparing raw against translated would call every such session diverged, forever.
+        var repo = parts.SelectMany(ReadPart)
+            .Select(l => Records.Rewrite(l, cwd: c => Paths.ToCanonical(c, link.Roots))).ToList();
 
         var common = 0;
         while (common < canonical.Count && common < repo.Count && canonical[common].AsSpan().SequenceEqual(repo[common]))
