@@ -154,6 +154,34 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
+    public void SessionArchivedInTheDesktopAppIsExcluded()
+    {
+        const string twice = "33333333-3333-3333-3333-333333333333";
+        var fileA = TwoMachines.SessionFile(m.A, TwoMachines.RootA);
+        var other = TwoMachines.SessionFile(m.A, TwoMachines.RootA, twice);
+        TwoMachines.Append(fileA, TwoMachines.Msg(TwoMachines.RootA, "one"));
+        TwoMachines.Append(other, TwoMachines.Msg(TwoMachines.RootA, "kept"));
+        Run(m.A);
+        var sessions = Path.Combine(m.A.SyncDir, "repo", "projects", "app", "sessions");
+        var index = m.Tmp.At("desktop");
+        Directory.CreateDirectory(Path.Combine(index, "account", "org"));
+        void Entry(string name, string id, bool archived) => File.WriteAllText(
+            Path.Combine(index, "account", "org", $"local_{name}.json"),
+            $$"""{"cliSessionId":"{{id}}","isArchived":{{(archived ? "true" : "false")}}}""");
+        Entry("a", TwoMachines.Id, true);
+        // An old entry of a session that is open under another one does not count.
+        Entry("b", twice, true);
+        Entry("c", twice, false);
+        File.WriteAllText(Path.Combine(index, "account", "org", "local_broken.json"), "{");
+
+        Run(m.A with { DesktopSessions = [index] });
+
+        Assert.False(Directory.Exists(Path.Combine(sessions, TwoMachines.Id)));
+        Assert.True(Directory.Exists(Path.Combine(sessions, twice)));
+        Assert.True(File.Exists(fileA));
+    }
+
+    [Fact]
     public void ExcludeWantsAFullSessionId() =>
         Assert.Equal(2, Commands.Run(["exclude", "22222222"], m.A, TextWriter.Null));
 

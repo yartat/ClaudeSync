@@ -94,8 +94,10 @@ public static class SyncEngine
             }
 
             // Written after the reset, so a rejected push adds it again.
-            if (exclude is not null && !Excluded(git).Contains(exclude))
-                File.AppendAllText(Path.Combine(git.Dir, ExcludedFile), exclude + "\n");
+            var excluded = Excluded(git);
+            var added = Archived(paths).Concat(exclude is null ? [] : [exclude]).Where(excluded.Add).ToList();
+            if (added.Count > 0)
+                File.AppendAllLines(Path.Combine(git.Dir, ExcludedFile), added);
 
             // Fresh copy each attempt: hashes count as synced only once the push succeeds.
             var state = SyncState.Load(paths);
@@ -141,6 +143,32 @@ public static class SyncEngine
         return File.Exists(file)
             ? File.ReadAllLines(file).Select(l => l.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : [];
+    }
+
+    /// <summary>
+    /// Sessions archived in the desktop app. There is no hook for archiving, so every pass looks.
+    /// One session can have several entries; it counts only when all of them are archived.
+    /// </summary>
+    static IEnumerable<string> Archived(ClaudePaths paths)
+    {
+        var archived = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var open = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in paths.DesktopSessions.Where(Directory.Exists)
+                     .SelectMany(d => Directory.EnumerateFiles(d, "local_*.json", SearchOption.AllDirectories)))
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(File.ReadAllBytes(file));
+                if (json.RootElement.TryGetProperty("cliSessionId", out var id) && id.GetString() is { } session)
+                    (json.RootElement.TryGetProperty("isArchived", out var flag) && flag.ValueKind == JsonValueKind.True
+                        ? archived : open).Add(session);
+            }
+            catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                // the app is writing it, or it is not what we expect: leave the session alone
+            }
+        }
+        return archived.Except(open, StringComparer.OrdinalIgnoreCase);
     }
 
     static SyncReport Apply(ClaudePaths paths, Config config, Git git, string? current,

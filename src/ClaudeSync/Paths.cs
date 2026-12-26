@@ -4,11 +4,29 @@ public record ClaudePaths(string Root)
 {
     public static ClaudePaths Detect() => new(
         Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"))
+    {
+        DesktopSessions = DesktopDirs(),
+    };
+
+    /// <summary>The app keeps its data in a different place depending on how it was installed.</summary>
+    static List<string> DesktopDirs()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        static IEnumerable<string> Under(string dir, string pattern) =>
+            Directory.Exists(dir) ? Directory.EnumerateDirectories(dir, pattern) : [];
+        return Under(Path.Combine(local, "Claude-Data"), "*")
+            .Concat(Under(Path.Combine(local, "Packages"), "Claude_*").Select(d => Path.Combine(d, "LocalCache", "Roaming", "Claude")))
+            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude"))
+            .Select(d => Path.Combine(d, "claude-code-sessions"))
+            .ToList();
+    }
 
     public string Projects => Path.Combine(Root, "projects");
     public string History => Path.Combine(Root, "history.jsonl");
     public string SyncDir => Path.Combine(Root, "claude-sync");
+    /// <summary>Where the desktop app indexes its sessions.</summary>
+    public IReadOnlyList<string> DesktopSessions { get; init; } = [];
 }
 
 public static class Paths
