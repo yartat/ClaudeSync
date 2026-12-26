@@ -30,6 +30,7 @@ Projects whose session folder is a link (junction or symlink, for example into O
 |---|---|
 | `/sync:setup <url> <machine>` | connects this machine to the data repository |
 | `/sync:now` | sends and receives now |
+| `scripts/run.ps1 exclude <full session id>` | stops syncing a session on every machine; local copies stay |
 | `/sync:status` | last sync, errors, linked and unlinked projects |
 | `/sync:link <folder> [--key name] [--alias old-folder]` | says where a project lives on this machine |
 | `/sync:open [id]` | lists sessions from other machines, opens one in the desktop sidebar |

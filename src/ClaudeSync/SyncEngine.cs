@@ -48,7 +48,7 @@ public static class SyncEngine
         catch (IOException) { } // another process is logging; losing a line is fine
     }
 
-    public static SyncReport Run(ClaudePaths paths, string? currentSessionId, Action? beforePush = null)
+    public static SyncReport Run(ClaudePaths paths, string? currentSessionId, Action? beforePush = null, string? exclude = null)
     {
         var config = Config.Load(paths);
         if (config is null) return new SyncReport(0, 0, 0, [], "not configured, run /sync:setup");
@@ -62,7 +62,7 @@ public static class SyncEngine
         {
             try
             {
-                return Locked(paths, config, currentSessionId, beforePush);
+                return Locked(paths, config, currentSessionId, beforePush, exclude);
             }
             catch (Exception e)
             {
@@ -78,7 +78,7 @@ public static class SyncEngine
         return new SyncReport(0, 0, 0, [], error);
     }
 
-    static SyncReport Locked(ClaudePaths paths, Config config, string? current, Action? beforePush)
+    static SyncReport Locked(ClaudePaths paths, Config config, string? current, Action? beforePush, string? exclude)
     {
         var git = new Git(Path.Combine(paths.SyncDir, "repo"));
         var arrived = new List<Arrived>();
@@ -92,6 +92,10 @@ public static class SyncEngine
                 git.Run("reset", "-q", "--hard", "origin/" + branch);
                 git.Run("clean", "-qfd");
             }
+
+            // Written after the reset, so a rejected push adds it again.
+            if (exclude is not null && !Excluded(git).Contains(exclude))
+                File.AppendAllText(Path.Combine(git.Dir, ExcludedFile), exclude + "\n");
 
             // Fresh copy each attempt: hashes count as synced only once the push succeeds.
             var state = SyncState.Load(paths);
@@ -128,6 +132,17 @@ public static class SyncEngine
         return Fail(paths, "push failed three times, see log.txt");
     }
 
+    const string ExcludedFile = "excluded.txt";
+
+    /// <summary>Sessions that are not synced, on any machine. Local copies are never touched.</summary>
+    static HashSet<string> Excluded(Git git)
+    {
+        var file = Path.Combine(git.Dir, ExcludedFile);
+        return File.Exists(file)
+            ? File.ReadAllLines(file).Select(l => l.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : [];
+    }
+
     static SyncReport Apply(ClaudePaths paths, Config config, Git git, string? current,
         Dictionary<string, string> hashes, Dictionary<string, string> stamps, List<Arrived> arrived)
     {
@@ -136,6 +151,7 @@ public static class SyncEngine
 
         int pushed = 0, pulled = 0, forked = 0;
         var shared = new List<string>();
+        var excluded = Excluded(git);
         foreach (var (key, link) in config.Projects)
         {
             var repoSessions = Path.Combine(repoProjects, key, "sessions");
@@ -165,6 +181,12 @@ public static class SyncEngine
                 var busy = file is not null
                     && (next == current || DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < BusyWindow);
                 var repoDir = Path.Combine(repoSessions, next);
+                if (excluded.Contains(next))
+                {
+                    // An older version on another machine may have put it back.
+                    if (Directory.Exists(repoDir)) Directory.Delete(repoDir, recursive: true);
+                    continue;
+                }
                 var before = Stamp(file, repoDir, link);
                 var unchanged = stamps.GetValueOrDefault(next) == before;
                 var result = unchanged ? SessionResult.Same

@@ -27,6 +27,8 @@ public static class Commands
                 return 0;
             case ["sync"]:
                 return Report(SyncEngine.Run(paths, current), output);
+            case ["exclude", var id] when Guid.TryParse(id, out _):
+                return Report(SyncEngine.Run(paths, current, exclude: id), output);
             case ["status"]:
                 return Status(paths, output);
             case ["link", var path]:
@@ -40,7 +42,7 @@ public static class Commands
             case ["open", var id]:
                 return Open(paths, id, output);
             default:
-                output.WriteLine("usage: setup <repoUrl> <machine> | sync | status | link <path> [--key k] [--alias oldRoot] | open [id] | migrate [--apply]");
+                output.WriteLine("usage: setup <repoUrl> <machine> | sync | exclude <sessionId> | status | link <path> [--key k] [--alias oldRoot] | open [id] | migrate [--apply]");
                 return 2;
         }
     }

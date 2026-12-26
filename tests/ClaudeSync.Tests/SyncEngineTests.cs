@@ -131,6 +131,33 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
+    public void ExcludedSessionLeavesTheRepoAndStaysLocal()
+    {
+        var fileA = TwoMachines.SessionFile(m.A, TwoMachines.RootA);
+        var fileB = TwoMachines.SessionFile(m.B, TwoMachines.RootB);
+        TwoMachines.Append(fileA, TwoMachines.Msg(TwoMachines.RootA, "one"));
+        Run(m.A);
+        Run(m.B);
+        var repoDir = Path.Combine(m.A.SyncDir, "repo", "projects", "app", "sessions", TwoMachines.Id);
+
+        Assert.Equal(0, Commands.Run(["exclude", TwoMachines.Id], m.A, TextWriter.Null));
+
+        Assert.False(Directory.Exists(repoDir));
+        Assert.True(File.Exists(fileA));
+
+        // B still has its copy and more to say: neither goes back to the repo.
+        TwoMachines.Append(fileB, TwoMachines.Msg(TwoMachines.RootB, "two"));
+        Assert.Equal(0, Run(m.B).Pushed);
+        Run(m.A);
+        Assert.False(Directory.Exists(repoDir));
+        Assert.Equal(TwoMachines.Msg(TwoMachines.RootA, "one"), File.ReadAllText(fileA));
+    }
+
+    [Fact]
+    public void ExcludeWantsAFullSessionId() =>
+        Assert.Equal(2, Commands.Run(["exclude", "22222222"], m.A, TextWriter.Null));
+
+    [Fact]
     public void CredentialsNeverReachTheRepo()
     {
         File.WriteAllText(Path.Combine(m.A.Root, ".credentials.json"), "secret-token");
